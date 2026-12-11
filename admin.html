@@ -1726,6 +1726,7 @@
     $('addLineBtn').textContent = ADD_LINE_PENDING.length ? ('まとめて追加する（' + ADD_LINE_PENDING.length + '件）') : '追加する';
   }
   $('addLineStageBtn').onclick = function () {
+    if (ADD_LINE_BUSY) return;
     var r = readLineForm_();
     if (!r) return;
     ADD_LINE_PENDING.push(r);
@@ -1733,20 +1734,31 @@
     $('nNote').value = '';
   };
 
+  // 送信中は「追加する」「リストに追加」を無効化し、二度押しで同じラインが重複登録されるのを防ぐ（2026-12-11）
+  var ADD_LINE_BUSY = false;
+  function setAddLineBusy_(busy) {
+    ADD_LINE_BUSY = busy;
+    $('addLineBtn').disabled = busy;
+    $('addLineStageBtn').disabled = busy;
+    if (busy) $('addLineBtn').textContent = '追加中…';
+    else renderAddLinePending_();
+  }
+
   $('addLineBtn').onclick = function () {
+    if (ADD_LINE_BUSY) return;
     if (ADD_LINE_PENDING.length) {
-      // count>1の行は人数分に展開してadminBulkAddLinesへ渡す（サーバー側でも人数分の自動分割はされるが、
-      // クライアント側でも展開しておくことで「何件送ったか」がそのまま件数として分かりやすい）
-      var lines = [];
-      ADD_LINE_PENDING.forEach(function (item) {
-        for (var i = 0; i < item.count; i++) lines.push(item.line);
-      });
-      call('adminBulkAddLines', { lines: lines }, function (data) {
-        DATA = Object.assign({}, DATA, data); render(); toast(lines.length + '件まとめて追加しました');
-        ADD_LINE_PENDING = []; renderAddLinePending_();
+      // 手動追加には「内容」が無いため、内容必須のadminBulkAddLines（PDF取り込み用）ではなく
+      // 手動追加専用のadminAddLinesへ送る（2026-12-11修正。以前は必ずエラーになっていた）。
+      // 人数分の分割はサーバー側で行う
+      var items = ADD_LINE_PENDING.slice();
+      var total = items.reduce(function (s, it) { return s + it.count; }, 0);
+      setAddLineBusy_(true);
+      call('adminAddLines', { items: items }, function (data) {
+        DATA = Object.assign({}, DATA, data); render(); toast(total + '件まとめて追加しました');
+        ADD_LINE_PENDING = [];
         $('nNote').value = '';
         $('addLineOverlay').hidden = true;
-      });
+      }, function () { setAddLineBusy_(false); });
       return;
     }
     var r = readLineForm_();
@@ -1754,11 +1766,12 @@
     // 同じ日付・時間・種別でも「別の募集枠」として扱いたいため、人数分だけ別々のラインを作る
     // （2026-10-14変更。以前は1ラインに募集人数=Nを持たせていたが、画像出力や一覧で「募集中」が
     // 1マスに複数並んで見分けにくいという指摘を受け、人数分バラしてそれぞれ1人ずつの独立したラインにした）
+    setAddLineBusy_(true);
     call('adminAddLine', { line: r.line, count: r.count }, function (data) {
       DATA = Object.assign({}, DATA, data); render(); toast(r.count > 1 ? (r.count + '件追加しました') : '追加しました');
       $('nNote').value = '';
       $('addLineOverlay').hidden = true;
-    });
+    }, function () { setAddLineBusy_(false); });
   };
 
   // ---- 募集ラインを編集（2026-10-16追加） ----
