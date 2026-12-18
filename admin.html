@@ -121,8 +121,17 @@
                     font-size:12px; padding:4px 10px; cursor:pointer; }
   .modal-overlay { position:fixed; inset:0; background:rgba(0,0,0,.4); z-index:40;
                     display:flex; align-items:center; justify-content:center; padding:16px; }
+  /* 中身が画面より高くなっても操作できるよう、モーダル自体を画面内に収めて中をスクロールさせる（2026-12-19） */
   .modal-box { background:var(--card); border-radius:16px; padding:20px; width:100%; max-width:340px;
-               box-shadow:0 8px 30px rgba(0,0,0,.25); }
+               box-shadow:0 8px 30px rgba(0,0,0,.25);
+               max-height:calc(100vh - 32px); max-height:calc(100dvh - 32px); overflow-y:auto; -webkit-overflow-scrolling:touch; }
+  /* 募集ライン追加: リストはモーダル内でだけスクロールし、追加・キャンセルボタンは常に下に見えるようにする */
+  #addLineOverlay .modal-box { display:flex; flex-direction:column; overflow:hidden; }
+  #addLineOverlay .add-line-body { flex:1 1 auto; min-height:0; overflow-y:auto; -webkit-overflow-scrolling:touch; }
+  #addLinePendingList:not(:empty) { max-height:28vh; max-height:28dvh; overflow-y:auto; border:1px solid var(--line);
+                                    border-radius:10px; padding:0 10px; margin-top:8px; }
+  #addLineOverlay .modal-actions { flex:none; }
+  .add-line-hint { font-size:12px; color:var(--sub); margin:8px 0 0; }
   .modal-box h3 { margin:0 0 14px; font-size:16px; color:var(--ink); }
   .modal-box .fld { display:block; font-size:13px; color:var(--sub); margin-bottom:12px; }
   .modal-box .fld select, .modal-box .fld input[type="text"] { display:block; width:100%; margin-top:5px; padding:7px 9px; }
@@ -617,6 +626,7 @@
 <div class="modal-overlay" id="addLineOverlay" hidden>
   <div class="modal-box" style="max-width:400px;">
     <h3>募集ラインを追加</h3>
+    <div class="add-line-body" id="addLineBody">
     <label class="fld">日付<span id="nDateWrap"></span></label>
     <div class="grid2">
       <label class="fld">区分
@@ -636,6 +646,8 @@
     <label class="fld">備考<input type="text" id="nNote"></label>
     <button type="button" class="ghost" id="addLineStageBtn" style="width:100%; margin-top:4px;">+ リストに追加（まとめて登録する場合）</button>
     <div id="addLinePendingList"></div>
+    <p class="add-line-hint" id="addLineHint" hidden>※ 入力欄の内容もリストと一緒に追加されます</p>
+    </div>
     <div class="modal-actions">
       <button type="button" class="ghost" id="addLineCancelBtn">キャンセル</button>
       <button type="button" id="addLineBtn">追加する</button>
@@ -1048,8 +1060,20 @@
     wrap.appendChild(document.createTextNode(':'));
     wrap.appendChild(mSel);
     wrap.getValue = function () { return hSel.value + ':' + mSel.value; };
+    wrap.setValue = function (hhmm) {
+      var p = String(hhmm || '').split(':');
+      var h = parseInt(p[0], 10), m = parseInt(p[1], 10);
+      if (isNaN(h) || isNaN(m)) return;
+      m = Math.round(m / 15) * 15;
+      if (m >= 60) { m = 0; h += 1; }
+      h = ((h % 24) + 24) % 24;
+      hSel.value = String(h).padStart(2, '0');
+      mSel.value = String(m).padStart(2, '0');
+    };
     return wrap;
   }
+  function hhmmToMin_(s) { var p = String(s || '').split(':'); return (parseInt(p[0], 10) || 0) * 60 + (parseInt(p[1], 10) || 0); }
+  function minToHhmm_(n) { n = ((n % 1440) + 1440) % 1440; return String(Math.floor(n / 60)).padStart(2, '0') + ':' + String(n % 60).padStart(2, '0'); }
   // 日付の年/月/日プルダウン（2026-10-18追加。iOS Safariでは<input type="date">が未入力時に
   // 何も表示されない空白の箱に見えてしまい分かりにくいとの指摘を受けて、時刻入力と同じプルダウン
   // 方式に置き換えた。空文字を渡すと今日の日付を初期値にする）
@@ -1686,14 +1710,48 @@
   $('nEndWrap').appendChild(NEND_PICKER);
   $('nDateWrap').appendChild(NDATE_PICKER);
 
+  // 開始時刻を変えたら、終了時刻も「直前の勤務時間の長さ」を保ったまま一緒にずらす（2026-12-19。
+  // 以前は終了が前回の値のまま残り、夕方以降の入力ほど終了のプルダウンを長くスクロールする必要があった）
+  var NSTART_PREV = NSTART_PICKER.getValue();
+  NSTART_PICKER.addEventListener('change', function () {
+    var ns = NSTART_PICKER.getValue();
+    var dur = hhmmToMin_(NEND_PICKER.getValue()) - hhmmToMin_(NSTART_PREV);
+    if (dur < 0) dur += 1440;  // 日またぎの勤務（例: 22:00〜07:00）も長さを保つ
+    NEND_PICKER.setValue(minToHhmm_(hhmmToMin_(ns) + dur));
+    NSTART_PREV = ns;
+  });
+
+  // 「リストに追加」の後に入力欄を触ったかどうか。触っていれば「まとめて追加する」で入力中の内容も一緒に送る
+  // （2026-12-19。以前は最後の1件を「リストに追加」し忘れると、その分が黙って捨てられていた）
+  var ADD_LINE_DIRTY = false;
+  function markAddLineDirty_(e) {
+    if (e && e.target && $('addLinePendingList').contains(e.target)) return;
+    if (!ADD_LINE_DIRTY) { ADD_LINE_DIRTY = true; renderAddLinePending_(); }
+  }
+  $('addLineBody').addEventListener('change', markAddLineDirty_);
+  $('addLineBody').addEventListener('input', markAddLineDirty_);
+
+  function closeAddLine_() { $('addLineOverlay').hidden = true; }
+  // リストに貯めた分があるときは、うっかり閉じて消えないよう確認する（背景タップでは閉じない）
+  function tryCloseAddLine_() {
+    if (ADD_LINE_BUSY) return;
+    if (ADD_LINE_PENDING.length && !confirm('リストの' + ADD_LINE_PENDING.length + '件はまだ追加されていません。破棄して閉じますか？')) return;
+    closeAddLine_();
+  }
   $('openAddLineBtn').onclick = function () {
     closeSidebar();
     ADD_LINE_PENDING = [];
+    ADD_LINE_DIRTY = false;
     renderAddLinePending_();
+    $('addLineBody').scrollTop = 0;
     $('addLineOverlay').hidden = false;
   };
-  $('addLineCancelBtn').onclick = function () { $('addLineOverlay').hidden = true; };
-  $('addLineOverlay').onclick = function (e) { if (e.target === $('addLineOverlay')) $('addLineOverlay').hidden = true; };
+  $('addLineCancelBtn').onclick = tryCloseAddLine_;
+  $('addLineOverlay').onclick = function (e) {
+    if (e.target !== $('addLineOverlay')) return;
+    if (ADD_LINE_PENDING.length || ADD_LINE_BUSY) return;
+    closeAddLine_();
+  };
 
   function readLineForm_() {
     var line = {
@@ -1723,15 +1781,24 @@
       row.appendChild(rm);
       box.appendChild(row);
     });
-    $('addLineBtn').textContent = ADD_LINE_PENDING.length ? ('まとめて追加する（' + ADD_LINE_PENDING.length + '件）') : '追加する';
+    var withForm = ADD_LINE_PENDING.length && ADD_LINE_DIRTY;
+    $('addLineHint').hidden = !withForm;
+    if (ADD_LINE_BUSY) return;
+    $('addLineBtn').textContent = ADD_LINE_PENDING.length
+      ? ('まとめて追加する（' + (ADD_LINE_PENDING.length + (withForm ? 1 : 0)) + '件）') : '追加する';
   }
   $('addLineStageBtn').onclick = function () {
     if (ADD_LINE_BUSY) return;
     var r = readLineForm_();
     if (!r) return;
     ADD_LINE_PENDING.push(r);
-    renderAddLinePending_();
     $('nNote').value = '';
+    ADD_LINE_DIRTY = false;
+    renderAddLinePending_();
+    // 追加した行が見えるようにリスト末尾へスクロールし、リストに追加されたことを知らせる
+    var box = $('addLinePendingList');
+    box.scrollTop = box.scrollHeight;
+    toast('リストに追加しました（' + ADD_LINE_PENDING.length + '件）');
   };
 
   // 送信中は「追加する」「リストに追加」を無効化し、二度押しで同じラインが重複登録されるのを防ぐ（2026-12-11）
@@ -1751,13 +1818,19 @@
       // 手動追加専用のadminAddLinesへ送る（2026-12-11修正。以前は必ずエラーになっていた）。
       // 人数分の分割はサーバー側で行う
       var items = ADD_LINE_PENDING.slice();
+      if (ADD_LINE_DIRTY) {
+        var cur = readLineForm_();
+        if (!cur) return;
+        items.push(cur);
+      }
       var total = items.reduce(function (s, it) { return s + it.count; }, 0);
       setAddLineBusy_(true);
       call('adminAddLines', { items: items }, function (data) {
         DATA = Object.assign({}, DATA, data); render(); toast(total + '件まとめて追加しました');
         ADD_LINE_PENDING = [];
+        ADD_LINE_DIRTY = false;
         $('nNote').value = '';
-        $('addLineOverlay').hidden = true;
+        closeAddLine_();
       }, function () { setAddLineBusy_(false); });
       return;
     }
@@ -1770,7 +1843,7 @@
     call('adminAddLine', { line: r.line, count: r.count }, function (data) {
       DATA = Object.assign({}, DATA, data); render(); toast(r.count > 1 ? (r.count + '件追加しました') : '追加しました');
       $('nNote').value = '';
-      $('addLineOverlay').hidden = true;
+      closeAddLine_();
     }, function () { setAddLineBusy_(false); });
   };
 
