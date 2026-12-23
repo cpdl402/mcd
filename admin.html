@@ -174,6 +174,24 @@
   .weeksel { flex:0 0 auto; width:auto; max-width:92px; font-size:12px; font-weight:700; padding:0 22px 0 10px; min-height:40px;
              border-radius:12px; border:1px solid var(--line); background-color:#fff; color:var(--sub); }
   .weeksel.on { border-color:var(--accent); color:var(--accent); box-shadow:inset 0 0 0 1px var(--accent); }
+  /* 募集一覧のフィルター（スタッフ画面と同じ種別・時間帯。一覧・画像・PDFに共通で効く。2026-12-24） */
+  .lines-head { display:flex; align-items:center; gap:10px; margin:24px 0 10px; }
+  .lines-head h2 { margin:0; flex:1; }
+  .filter-open-btn { position:relative; display:inline-flex; align-items:center; gap:6px; min-height:40px; padding:6px 14px;
+                     border-radius:999px; border:1px solid var(--line); background:#fff; color:var(--ink); font-size:13px; font-weight:700; }
+  .filter-open-btn.on { border-color:#e3001b; color:#e3001b; }
+  .filter-count { min-width:18px; height:18px; padding:0 5px; border-radius:999px; background:#e3001b; color:#fff;
+                  font-size:11px; line-height:18px; text-align:center; }
+  .filter-summary { display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:12px; color:#8a6a12;
+                    background:#fff3cf; border-radius:10px; padding:7px 10px; margin-bottom:10px; }
+  .filter-summary b { color:var(--ink); }
+  .filter-summary button { margin-left:auto; font-size:12px; padding:4px 10px; min-height:32px; }
+  .filter-group-title { font-size:13px; font-weight:800; color:var(--ink); margin:4px 0 8px; }
+  .filter-chips { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:16px; }
+  .filter-chips .chip { min-height:40px; padding:8px 14px; border-radius:999px; border:1px solid var(--line); background:#fff;
+                        color:var(--sub); font-size:14px; font-weight:700; cursor:pointer; line-height:1.2; }
+  .filter-chips .chip small { display:block; font-size:10px; font-weight:600; opacity:.8; }
+  .filter-chips .chip.on { background:#e3001b; color:#fff; border-color:#e3001b; }
   .publish-bar { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:10px; }
   .publish-status { font-size:12px; font-weight:700; padding:4px 10px; border-radius:999px; }
   .publish-status.pub-on { background:#e4f6ef; color:#1f6f5c; }
@@ -458,7 +476,11 @@
   </div>
 
   <div class="wrap" id="linesView">
-    <h2>募集ライン一覧</h2>
+    <div class="lines-head">
+      <h2>募集ライン一覧</h2>
+      <button type="button" class="filter-open-btn" id="filterOpenBtn">絞り込み<span class="filter-count" id="filterCount" hidden></span></button>
+    </div>
+    <div class="filter-summary" id="filterSummary" hidden></div>
     <div id="list"></div>
   </div>
 
@@ -613,6 +635,20 @@
     </div>
   </div>
 </div>
+<div class="modal-overlay" id="filterOverlay" hidden>
+  <div class="modal-box" style="max-width:400px;">
+    <h3>絞り込み</h3>
+    <div class="filter-group-title">種別</div>
+    <div class="filter-chips" id="filterCatChips"></div>
+    <div class="filter-group-title">時間帯</div>
+    <div class="filter-chips" id="filterTimeChips"></div>
+    <p class="add-line-hint" style="margin:0 0 10px;">一覧・「この週を画像で保存」・「PDF出力」のすべてに反映されます。</p>
+    <div class="modal-actions">
+      <button type="button" class="ghost" id="filterClearBtn">すべて解除</button>
+      <button type="button" id="filterCloseBtn">閉じる</button>
+    </div>
+  </div>
+</div>
 <div class="modal-overlay" id="imagePreviewOverlay" hidden>
   <div class="modal-box" style="max-width:92vw;max-height:90vh;overflow:auto;">
     <h3>画像を保存</h3>
@@ -743,6 +779,73 @@
   // 募集人数が全て埋まっているラインは画像上で存在感を薄くするためのグレー配色（2026-10-18追加）
   var FILLED_COLOR = { bg: '#eceae3', ink: '#a8a292' };
   var FILLED_TEXT = '#9c9684';
+
+  // 募集一覧のフィルター（2026-12-24追加）。スタッフ画面（シフト管理.html）と同じ区分・判定方法。
+  // 種別同士・時間帯同士はOR、種別と時間帯はAND。一覧・画像・PDFが同じ条件を使う。
+  var TIME_BANDS = [
+    { key: 'bf', label: 'BF', range: '5-10', start: '05:00', end: '10:00' },
+    { key: 'lunch', label: 'lunch', range: '10-14', start: '10:00', end: '14:00' },
+    { key: 'snack', label: 'snack', range: '14-17', start: '14:00', end: '17:00' },
+    { key: 'dinner', label: 'dinner', range: '17-20', start: '17:00', end: '20:00' },
+    { key: 'night', label: 'night', range: '20-24', start: '20:00', end: '24:00' }
+  ];
+  var FILTER_CAT = {}, FILTER_TIME = {};
+  function selKeys_(o) { return Object.keys(o).filter(function (k) { return o[k]; }); }
+  function bandOverlaps_(l, b) { return l.start < b.end && l.end > b.start; }
+  function lineMatchesFilter_(l) {
+    if (selKeys_(FILTER_CAT).length && !FILTER_CAT[l.category || 'その他']) return false;
+    if (selKeys_(FILTER_TIME).length && !TIME_BANDS.some(function (b) { return FILTER_TIME[b.key] && bandOverlaps_(l, b); })) return false;
+    return true;
+  }
+  // 画像・PDFの見出しやファイル名に付ける条件の表記（例: 「FC・OP／lunch」）。未選択なら空文字
+  function filterLabel_() {
+    var cats = CATEGORIES.filter(function (c) { return FILTER_CAT[c]; });
+    var bands = TIME_BANDS.filter(function (b) { return FILTER_TIME[b.key]; }).map(function (b) { return b.label; });
+    return [cats.join('・'), bands.join('・')].filter(Boolean).join('／');
+  }
+  // 選択中の週のライン（フィルター適用前／適用後）
+  function weekLines_() { return DATA.lines.filter(function (l) { return !WEEK_KEY || ymd(mondayOf(l.date)) === WEEK_KEY; }); }
+  function filteredWeekLines_() { return weekLines_().filter(lineMatchesFilter_); }
+  function renderFilterUi_() {
+    var cc = $('filterCatChips'), tc = $('filterTimeChips');
+    cc.innerHTML = ''; tc.innerHTML = '';
+    var anyCat = selKeys_(FILTER_CAT).length > 0;
+    var all = el('button', 'chip' + (anyCat ? '' : ' on'), '全部');
+    all.type = 'button';
+    all.onclick = function () { FILTER_CAT = {}; onFilterChange_(); };
+    cc.appendChild(all);
+    CATEGORIES.forEach(function (c) {
+      var b = el('button', 'chip' + (FILTER_CAT[c] ? ' on' : ''), c);
+      b.type = 'button';
+      b.onclick = function () { FILTER_CAT[c] = !FILTER_CAT[c]; onFilterChange_(); };
+      cc.appendChild(b);
+    });
+    TIME_BANDS.forEach(function (t) {
+      var b = el('button', 'chip' + (FILTER_TIME[t.key] ? ' on' : ''), t.label);
+      b.type = 'button';
+      b.appendChild(el('small', null, t.range));
+      b.onclick = function () { FILTER_TIME[t.key] = !FILTER_TIME[t.key]; onFilterChange_(); };
+      tc.appendChild(b);
+    });
+    var n = selKeys_(FILTER_CAT).length + selKeys_(FILTER_TIME).length;
+    $('filterCount').hidden = n === 0;
+    $('filterCount').textContent = n;
+    $('filterOpenBtn').classList.toggle('on', n > 0);
+    var sum = $('filterSummary');
+    sum.innerHTML = '';
+    sum.hidden = n === 0;
+    if (n) {
+      sum.appendChild(document.createTextNode('絞り込み中: '));
+      sum.appendChild(el('b', null, filterLabel_()));
+      sum.appendChild(document.createTextNode('（画像・PDFにも反映）'));
+      var clr = el('button', 'ghost', '解除');
+      clr.type = 'button';
+      clr.onclick = function () { FILTER_CAT = {}; FILTER_TIME = {}; onFilterChange_(); };
+      sum.appendChild(clr);
+    }
+  }
+  function onFilterChange_() { renderFilterUi_(); render(); }
+
   function negoReplyLabel(r) { return r === '無理' ? '無理' : r === 'IN' ? 'IN可能' : r === '未定' ? '未定' : '未回答'; }
   function switchView(v) {
     VIEW = v;
@@ -1198,7 +1301,8 @@
     }
     renderWeekbar(weeks, WEEK_KEY, function (key) { WEEK_KEY = key; render(); });
 
-    var lines = DATA.lines.filter(function (l) { return !WEEK_KEY || ymd(mondayOf(l.date)) === WEEK_KEY; });
+    // 公開/非公開ボタンは週全体に効くため、フィルター前の週のラインで判定する
+    var lines = weekLines_();
     if (!lines.length) { list.appendChild(el('p', 'empty', 'この週の募集ラインがありません')); return; }
 
     if (WEEK_KEY) {
@@ -1218,6 +1322,9 @@
       pubBar.appendChild(pubBtn);
       list.appendChild(pubBar);
     }
+
+    lines = lines.filter(lineMatchesFilter_);
+    if (!lines.length) { list.appendChild(el('p', 'empty', '絞り込み条件に合う募集ラインがありません')); return; }
 
     var wrap = el('div', 'tablewrap');
     var table = document.createElement('table');
@@ -1372,8 +1479,9 @@
     var weeks = buildWeeks(DATA.lines);
     var curWeek = weeks.filter(function (w) { return w.key === WEEK_KEY; })[0];
     var weekLabel = curWeek ? curWeek.label : '';
-    var lines = DATA.lines.filter(function (l) { return !WEEK_KEY || ymd(mondayOf(l.date)) === WEEK_KEY; });
-    if (!lines.length) { toast('この週の募集ラインがありません'); return; }
+    var fLabel = filterLabel_();
+    var lines = filteredWeekLines_();
+    if (!lines.length) { toast(fLabel ? '絞り込み条件に合う募集ラインがありません' : 'この週の募集ラインがありません'); return; }
 
     var cols = [
       { label: '日付', w: 100 },
@@ -1420,7 +1528,7 @@
     ctx.fillRect(0, 0, width, height);
     ctx.fillStyle = '#2a2410';
     ctx.font = 'bold 18px sans-serif';
-    ctx.fillText('募集ライン（' + weekLabel + '）', padX, 30);
+    ctx.fillText('募集ライン（' + weekLabel + (fLabel ? '・' + fLabel : '') + '）', padX, 30);
 
     var y = padTop;
     ctx.fillStyle = '#e3001b';
@@ -1472,7 +1580,7 @@
       y += r.h;
     });
 
-    var filename = '募集ライン_' + weekLabel.replace(/\s/g, '') + '.png';
+    var filename = '募集ライン_' + weekLabel.replace(/\s/g, '') + (fLabel ? '_' + fLabel.replace(/[\/／・\s]/g, '_') : '') + '.png';
     var isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
 
     canvas.toBlob(function (blob) {
@@ -1509,8 +1617,10 @@
     var weeks = buildWeeks(DATA.lines);
     var curWeek = weeks.filter(function (w) { return w.key === WEEK_KEY; })[0];
     var weekLabel = curWeek ? curWeek.label : '';
-    var lines = DATA.lines.filter(function (l) { return !WEEK_KEY || ymd(mondayOf(l.date)) === WEEK_KEY; });
-    if (!lines.length) { toast('この週の募集ラインがありません'); return; }
+    var fLabel = filterLabel_();
+    var lines = filteredWeekLines_();
+    if (!lines.length) { toast(fLabel ? '絞り込み条件に合う募集ラインがありません' : 'この週の募集ラインがありません'); return; }
+    var titleLabel = weekLabel + (fLabel ? '・' + fLabel : '');
     var w = window.open('', '_blank');
     if (!w) { toast('ポップアップがブロックされました。許可してからもう一度お試しください'); return; }
 
@@ -1550,7 +1660,7 @@
 
     var html = '<!doctype html><html lang="ja"><head><meta charset="utf-8">' +
       '<meta name="viewport" content="width=device-width,initial-scale=1">' +
-      '<title>募集ライン_' + esc(weekLabel.replace(/\s/g, '')) + '</title><style>' +
+      '<title>募集ライン_' + esc(titleLabel.replace(/[\/／・\s]/g, '_')) + '</title><style>' +
       '@page{size:A4 portrait;margin:12mm 10mm;}' +
       '*{box-sizing:border-box;-webkit-print-color-adjust:exact;print-color-adjust:exact;}' +
       'body{margin:0;padding:16px;background:#fff;color:#222;font-family:"Hiragino Sans","Yu Gothic","Meiryo",sans-serif;}' +
@@ -1578,7 +1688,7 @@
       '</style></head><body>' +
       '<div class="bar"><button type="button" onclick="window.print()">印刷 / PDFで保存</button>' +
       '<span>印刷画面で「PDFとして保存」を選ぶとPDFになります（用紙: A4 縦）</span></div>' +
-      '<h1>募集ライン（' + esc(weekLabel) + '）</h1>' +
+      '<h1>募集ライン（' + esc(titleLabel) + '）</h1>' +
       '<p class="legend">空欄の枠に、入れる人の名前を記入してください。グレーの枠は記入済みの人です。日付の色: 土＝青、日・祝＝赤</p>' +
       '<table><colgroup><col style="width:17%"><col style="width:19%"><col style="width:17%"><col style="width:47%"></colgroup>' +
       '<thead><tr><th>日付</th><th>時間</th><th>種別</th><th>氏名（記入欄）</th></tr></thead><tbody>' +
@@ -1689,6 +1799,11 @@
       toast(name + 'さんを追加しました');
     });
   };
+  $('filterOpenBtn').onclick = function () { renderFilterUi_(); $('filterOverlay').hidden = false; };
+  $('filterCloseBtn').onclick = function () { $('filterOverlay').hidden = true; };
+  $('filterClearBtn').onclick = function () { FILTER_CAT = {}; FILTER_TIME = {}; onFilterChange_(); };
+  $('filterOverlay').onclick = function (e) { if (e.target === $('filterOverlay')) $('filterOverlay').hidden = true; };
+  renderFilterUi_();
   $('exportImageBtn').onclick = function () {
     closeSidebar();
     exportWeekImage();
